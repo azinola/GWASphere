@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=plink
-#SBATCH --partition=computational
+#SBATCH --partition=YOUR_PARTITION
 #SBATCH --mem=10G
 
 # Activate conda environment
