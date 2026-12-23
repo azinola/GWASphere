@@ -24,4 +24,6 @@ GWASphere combines three modules in a single Shiny interface:
 
 ---
 
-For installation instructions, usage and tutorial, visit the [Wiki page](https://github.com/azinola/GWASphere/wiki)!
+## Wiki documentation: 
+
+For installation instructions, usage, deeper explanations and more, head over to the [Wiki documentation](https://github.com/azinola/GWASphere/wiki)!
