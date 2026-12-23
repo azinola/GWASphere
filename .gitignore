@@ -1,0 +1,8 @@
+.gwasphere_token
+.gwasphere_last_run_*.json
+out/
+*.out
+*.err
+*.bak
+work/
+.nextflow*

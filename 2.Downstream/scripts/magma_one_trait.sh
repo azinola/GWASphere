@@ -240,11 +240,11 @@ fi
 # 6) Tissue analysis
 # =========================================================
 if [[ -s "$GTEX" ]]; then
-  echo "[INFO] Running tissue analysis"
+  echo "[INFO] Running tissue expression analysis"
   magma \
     --gene-results "$GENE_RAW" \
     --gene-covar "$GTEX" \
-    --model direction=greater \
+    --model condition-hide=Average direction=greater \
     --out "$OUT_DIR/tissue_analysis/${trait}"
 fi
 

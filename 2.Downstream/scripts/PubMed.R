@@ -147,30 +147,91 @@ path <- file.path(args[1], "novelty_check")
 out_dir <- file.path(args[1], "novelty_check", "PubMed")
 dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
 
-trait_map_path <- args[2]
+trait_map_path       <- if (length(args) >= 2) args[2] else ""
+default_trait_string <- if (length(args) >= 3) args[3] else ""   # fallback string
+catalog_tsv          <- if (length(args) >= 4) args[4] else ""   # GWAS Catalog (EFO_ID -> trait name)
 
 use_trait_map <- FALSE
-default_trait_string <- args[3]   # fallback string
 
-if (file.exists(trait_map_path)) {
+# ---------------------------------------------------------
+# Trait mapping file
+#   formats : .xlsx / .xls, .csv, .tsv / .txt
+#   required: trait, EFO_ID        (any other column is ignored)
+#   optional: GWAS_catalog_trait   (trait name used in PubMed queries)
+# ---------------------------------------------------------
+read_trait_map <- function(path) {
+  ext <- tolower(tools::file_ext(path))
+  dt <- switch(ext,
+    xlsx = , xls = as.data.table(readxl::read_excel(path, col_types = "text")),
+    csv          = fread(path, sep = ",",  colClasses = "character"),
+    tsv = , txt  = fread(path, sep = "\t", colClasses = "character"),
+    stop("Unsupported trait mapping file extension '.", ext,
+         "' (accepted: .xlsx, .xls, .csv, .tsv, .txt): ", path)
+  )
+  setnames(dt, trimws(names(dt)))
 
-  trait_map <- read_excel(trait_map_path)
-  trait_map <- as.data.table(trait_map)
+  missing_cols <- setdiff(c("trait", "EFO_ID"), names(dt))
+  if (length(missing_cols) > 0) {
+    stop("Trait mapping file ", path, " must contain the columns 'trait' and 'EFO_ID'. ",
+         "Missing: ", paste(missing_cols, collapse = ", "),
+         ". Columns found: ", paste(names(dt), collapse = ", "))
+  }
+  if (!"GWAS_catalog_trait" %in% names(dt)) dt[, GWAS_catalog_trait := NA_character_]
 
-  trait_map <- trait_map[, .(
-    TRAIT = trait,
-    GWAS_catalog_trait
-  )]
+  dt <- dt[, .(TRAIT = trimws(trait),
+               EFO_ID = trimws(EFO_ID),
+               GWAS_catalog_trait = trimws(GWAS_catalog_trait))]
+  dt[EFO_ID %in% c("", "NA", "nan", "None"), EFO_ID := NA_character_]
+  dt[GWAS_catalog_trait %in% c("", "NA", "nan", "None"), GWAS_catalog_trait := NA_character_]
+  dt[!is.na(TRAIT) & nzchar(TRAIT)]
+}
+
+# EFO_ID -> trait name, taken from the GWAS Catalog (MAPPED_TRAIT of the
+# single-trait studies annotated with that EFO term)
+efo_names_from_catalog <- function(catalog_tsv, efo_ids) {
+  efo_ids <- unique(na.omit(efo_ids))
+  if (length(efo_ids) == 0 || is.na(catalog_tsv) || !nzchar(catalog_tsv) ||
+      !file.exists(catalog_tsv)) return(character(0))
+  cat_dt <- tryCatch(
+    fread(catalog_tsv, sep = "\t", quote = "", colClasses = "character",
+          select = c("MAPPED_TRAIT", "MAPPED_TRAIT_URI")),
+    error = function(e) {
+      message("[WARN] Could not read EFO names from the GWAS Catalog: ", e$message)
+      NULL
+    })
+  if (is.null(cat_dt)) return(character(0))
+  cat_dt <- unique(cat_dt[!grepl(",", MAPPED_TRAIT_URI) & nzchar(MAPPED_TRAIT)])
+  cat_dt[, EFO := sub(".*/", "", trimws(MAPPED_TRAIT_URI))]
+  res <- cat_dt[EFO %in% efo_ids, .(name = MAPPED_TRAIT[1]), by = EFO]
+  setNames(res$name, res$EFO)
+}
+
+if (!is.na(trait_map_path) && nzchar(trait_map_path) && file.exists(trait_map_path) &&
+    !dir.exists(trait_map_path)) {
+
+  trait_map <- read_trait_map(trait_map_path)
+
+  # Fill the PubMed trait name from the GWAS Catalog where GWAS_catalog_trait is empty
+  need_name <- trait_map[is.na(GWAS_catalog_trait) & !is.na(EFO_ID), unique(EFO_ID)]
+  if (length(need_name) > 0) {
+    efo_names <- efo_names_from_catalog(catalog_tsv, need_name)
+    trait_map[is.na(GWAS_catalog_trait) & EFO_ID %in% names(efo_names),
+              GWAS_catalog_trait := efo_names[EFO_ID]]
+  }
 
   use_trait_map <- TRUE
-
   message("Using trait mapping file: ", trait_map_path)
+  for (i in seq_len(nrow(trait_map))) {
+    message("  ", trait_map$TRAIT[i], " (", trait_map$EFO_ID[i], ") -> PubMed trait: ",
+            ifelse(is.na(trait_map$GWAS_catalog_trait[i]), "<default>", trait_map$GWAS_catalog_trait[i]))
+  }
 
 } else {
 
   message("Trait mapping file not found.")
   message("Fallback: using default trait string -> ", default_trait_string)
 }
+
 novel_files <- list.files(
   path = path,
   pattern = "_novel.tsv$",
@@ -185,25 +246,18 @@ for (f in novel_files) {
   trait <- sub("_novel.tsv$", "", basename(f))
   message("Processing trait: ", trait)
 
-
+    # PubMed trait name: GWAS_catalog_trait column > name of the EFO term in the
+  # GWAS Catalog > default trait string > generic functional search
+  trait_to_search <- NA_character_
   if (use_trait_map) {
-
-  trait_to_search <- trait_map[
-    TRAIT == trait,
-    GWAS_catalog_trait
-  ][1]
-
+    trait_to_search <- trait_map[TRAIT == trait, GWAS_catalog_trait][1]
+  }
   if (is.na(trait_to_search) || !nzchar(trait_to_search)) {
     trait_to_search <- default_trait_string
   }
 
-  } else {
-
-    trait_to_search <- default_trait_string
-  }
-
   if (is.na(trait_to_search) || !nzchar(trait_to_search)) {
-    message("  No GWAS_catalog_trait found for ", trait,
+    message("  No trait name found for ", trait,
             " — will use generic functional search (novel mode) for all loci.")
     trait_to_search <- ""
   }

@@ -1,7 +1,7 @@
 # =============================================================================
 # config.R — GWASphere configuration
 # =============================================================================
-# Set GWASPHERE_BASE_DIR to point to the app folder.
+# Set SCRIPT_DIR to point to the app folder.
 # Default: $HOME/gwasphere
 # =============================================================================
 

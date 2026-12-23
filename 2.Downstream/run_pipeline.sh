@@ -11,13 +11,34 @@ set -euo pipefail
 
 SCRIPT_DIR="${PIPELINE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 cd "$SCRIPT_DIR"
+# Java — required for SnpEff (needs Java 21+)
+JAVA_HOME="${NXF_JAVA_HOME:-}"
+if [[ -n "$JAVA_HOME" ]]; then  
+	export PATH="$JAVA_HOME/bin:$PATH"
+fi
 
 # =============================================================================
 # PATHS — overridable via environment variables passed with sbatch --export
 # Syntax ${VAR:-default}: uses the env variable if set, otherwise the default.
 # =============================================================================
 OUT_DIR="${OUT_DIR:-/downstream}"
-INPUT_DIR="${INPUT_DIR:-/results}"
+
+#Check if the input dir defined by the user contains the regenie files
+INPUT_DIR="${INPUT_DIR%/}"
+REGENIE=false
+if compgen -G "${INPUT_DIR}/*.regenie.gz" > /dev/null; then
+  REGENIE=true
+elif compgen -G "${INPUT_DIR}/results/*.regenie.gz" > /dev/null; then
+  INPUT_DIR="${INPUT_DIR}/results"
+  REGENIE=true
+fi
+if [[ "$REGENIE" != true ]]; then
+  echo "ERROR: no .regenie.gz files found in ${INPUT_DIR} or in ${INPUT_DIR}/results" >&2
+  exit 1
+fi
+export INPUT_DIR
+echo "Using REGENIE results: ${INPUT_DIR} ($(ls "${INPUT_DIR}"/*.regenie.gz | wc -l) .regenie.gz files)"
+ 
 mkdir -p "${OUT_DIR}"
 
 # Save REGENIE input directory path so the viewer can find tophits
@@ -218,7 +239,8 @@ echo "STEP 2-7: starting main analysis branch"
     Rscript scripts/PubMed.R \
       "$OUT_DIR" \
       "$TRAIT_MAP_XLSX" \
-      "$DEFAULT_TRAIT_STRING" &
+      "$DEFAULT_TRAIT_STRING" \
+      "$CATALOG_TSV" &
     PID_PUBMED=$!
   else
     echo "STEP 4-5: Novelty/GWAS Catalog + PubMed skipped (RUN_NOVELTY=false)"

@@ -6,8 +6,8 @@ OUT_DIR="$1"
 
 set -euo pipefail
 
-PTAG=0.05
-R2THR=0.6
+PTAG="${PTAG:-0.05}" 
+R2THR="${STEP1_R2:-0.6}"
 
 mkdir -p "${OUT_DIR}/ld/candidate_snps"
 

@@ -75,6 +75,25 @@ downstreamUI <- function(id) {
             )
           ),
 
+          h4(icon("dna"), " Genome build"),
+
+          radioButtons(ns("genome_build"),
+                HTML('Genome build <span title="...">ⓘ</span>'),
+                choices = c("hg38 (GRCh38)" = "hg38", "hg19 (GRCh37)" = "hg19"),
+                selected = "hg38", inline = TRUE),
+              # Note shown only when hg19 is selected
+              conditionalPanel(
+                condition = paste0("input['", ns("genome_build"), "'] == 'hg19'"),
+                div(
+                  style = "background:#fff8e1; border:1px solid #f0c36d; border-radius:4px;
+                           padding:6px 10px; margin:-4px 0 10px 0; font-size:12px; color:#7a5a00;",
+                  icon("triangle-exclamation"),
+                  " Note: the GWAS Catalog uses GRCh38 coordinates. With hg19 results the",
+                  " novelty check (known/novel) compares positions on different builds and is",
+                  " not reliable: lift your results over to GRCh38 or interpret novelty with care."
+                )
+              ),
+
           h4(icon("sliders"), " SLURM"),
 
           fluidRow(
@@ -83,6 +102,24 @@ downstreamUI <- function(id) {
           ),
           fluidRow(
             column(6, numericInput(ns("cpus"), "CPUs", value = 8, min = 1, max = 64, step = 1))
+          ),
+
+          # --- Email notification (sbatch --mail-user / --mail-type) ---------
+          h4(icon("envelope"), " Email notification"),
+          fluidRow(
+            column(6,
+              textInput(ns("mail_user"),
+                HTML('Email address <span title="SLURM will send an email to this address for the selected events. Leave empty for no email.">ⓘ</span>'),
+                value = "", placeholder = "name@institute.org")
+            ),
+            column(6,
+              checkboxGroupButtons(ns("mail_type"),
+                HTML('Send an email when the job... <span title="BEGIN: the job starts. END: the job ends. FAIL: the job fails.">ⓘ</span>'),
+                choices  = c("BEGIN", "END", "FAIL"),
+                selected = c("BEGIN", "END", "FAIL"),
+                status   = "primary",
+                checkIcon = list(yes = icon("check")))
+            )
           )
         ),
 
@@ -96,10 +133,10 @@ downstreamUI <- function(id) {
           conditionalPanel(
             condition = paste0("input['", ns("run_magma"), "'] == true"),
             div(style = "margin-top:10px;",
-              radioButtons(ns("genome_build"),
-                HTML('Genome build <span title="Select the genome build used in your GWAS. This sets the MAGMA gene location file and SnpEff genome automatically.">ⓘ</span>'),
-                choices = c("hg38 (GRCh38)" = "hg38", "hg19 (GRCh37)" = "hg19"),
-                selected = "hg38", inline = TRUE),
+              #radioButtons(ns("genome_build"),
+              #  HTML('Genome build <span title="Select the genome build used in your GWAS. This sets the MAGMA gene location file and SnpEff genome automatically.">ⓘ</span>'),
+              #  choices = c("hg38 (GRCh38)" = "hg38", "hg19 (GRCh37)" = "hg19"),
+              #  selected = "hg38", inline = TRUE),
               textInput(ns("gene_loc"),
                 "Gene location file",
                 value = file.path(Sys.getenv("GWASPHERE_TOOLS_DIR", file.path(Sys.getenv("HOME"), "gwasphere_tools")), "MAGMA/NCBI38/NCBI38.gene.loc")),
@@ -123,6 +160,16 @@ downstreamUI <- function(id) {
 
           conditionalPanel(
             condition = paste0("input['", ns("run_novelty"), "'] == true"),
+            # Privacy note: the only step that contacts an external service
+            div(
+              style = "background:#eaf4fb; border:1px solid #3498db; border-radius:4px;
+                       padding:6px 10px; margin-top:8px; font-size:12px; color:#1f4e79;",
+              icon("globe"),
+              strong(" Internet access: "),
+              "the PubMed search sends the names of the genes near the lead SNPs, the trait",
+              " name and the rsIDs of the lead SNPs to NCBI PubMed. No individual-level data",
+              " and no summary statistics are sent. The GWAS Catalog comparison runs locally."
+            ),
             div(style = "margin-top:10px;",
               textInput(ns("catalog_tsv"),
                 "GWAS Catalog TSV file",
@@ -131,15 +178,14 @@ downstreamUI <- function(id) {
             "Trait string (single trait only)",
             placeholder = "body height"),
           textInput(ns("trait_map_xlsx"),
-            HTML('Trait to EFO ID mapping file <span title="Columns: trait, EFO_ID — accepts .xlsx, .csv, .tsv">ⓘ</span>'),
-            value = "", placeholder = "/path/to/trait_map.xlsx / .csv / .tsv"),
+            HTML('Trait to EFO ID mapping file <span title="Columns: trait, EFO_ID — accepts .xlsx, .csv, .tsv. .txt">ⓘ</span>'),
+            value = "", placeholder = "/path/to/trait_map.xlsx / .csv / .tsv / .txt"),
           helpText(style = "font-size:12px; color:#888;",
             icon("circle-info"),
             " For a single trait, enter the trait name in the field above.",
-            " For multiple traits, provide a mapping file with three columns:",
+            " For multiple traits, provide a mapping file with two columns:",
             " trait (trait code as in .regenie.gz files),",
-            " EFO_ID (trait identifier in the GWAS Catalog),",
-            " GWAS_catalog_trait (trait name as written in the GWAS Catalog, used for PubMed searches).")
+            " EFO_ID (trait identifier in the GWAS Catalog).")
             )
           )
         ),
@@ -155,6 +201,11 @@ downstreamUI <- function(id) {
           uiOutput(ns("config_summary")),
 
           br(),
+          actionButton(ns("validate_inputs"), "Validate inputs",
+                       icon = icon("list-check"),
+                       class = "btn-default",
+                       style = "width:100%; margin-bottom:6px;"),
+          uiOutput(ns("validation_report")),
           actionButton(ns("launch_pipeline"), "Launch downstream",
                        icon = icon("rocket"),
                        class = "btn-success btn-lg",
@@ -183,6 +234,53 @@ downstreamServer <- function(id, pipeline_script, global) {
 
     current_job <- reactiveVal(NULL)
 
+    # --- Remember / restore last run -------------------------------------
+    last_run_types <- c(
+      input_dir = "text", out_dir = "text", ref_prefix = "text",
+      p1 = "text", ptag = "text",
+      step1_r2 = "numeric", step2_r2 = "numeric", merge_kb = "numeric", maf = "numeric",
+      partition = "text", mem_gb = "numeric", cpus = "numeric",
+      run_magma = "checkbox", genome_build = "radio",
+      gene_loc = "text", geneset = "text", gtex = "text", magma_parallel = "numeric",
+      run_novelty = "checkbox", catalog_tsv = "text",
+      default_trait_string = "text", trait_map_xlsx = "text",
+      mail_user = "text", mail_type = "buttons"
+    )
+    restore_inputs(session, load_last_run("downstream"), last_run_types)
+
+    # --- Validate inputs ---------------------------------------------  <- INCOLLA QUI
+    validation <- reactiveVal(NULL)
+
+    observeEvent(input$validate_inputs, {
+      res <- withProgress(message = "Checking inputs...", value = 0.5, {
+        tryCatch(
+          validate_downstream_inputs(list(
+            input_dir = input$input_dir, out_dir = input$out_dir, ref_prefix = input$ref_prefix,
+            run_magma = input$run_magma, gene_loc = input$gene_loc,
+            geneset = input$geneset, gtex = input$gtex,
+            run_novelty = input$run_novelty, catalog_tsv = input$catalog_tsv,
+            trait_map_xlsx = input$trait_map_xlsx, default_trait_string = input$default_trait_string
+          )),
+          error = function(e) data.frame(section = "Validation", item = "Internal error",
+                                         status = "error", message = conditionMessage(e))
+        )
+      })
+      validation(res)
+    })
+
+    # A previous validation no longer applies once an input changes
+    observeEvent(list(input$input_dir, input$out_dir, input$ref_prefix,
+                      input$run_magma, input$gene_loc, input$geneset, input$gtex,
+                      input$run_novelty, input$catalog_tsv,
+                      input$trait_map_xlsx, input$default_trait_string), {
+      validation(NULL)
+    }, ignoreInit = TRUE)
+
+    output$validation_report <- renderUI({
+      res <- validation()
+      if (is.null(res)) return(NULL)
+      validation_report_ui(res)
+    })
     # --- Configuration summary ------------------------------------------
     output$config_summary <- renderUI({
       missing <- c()
@@ -227,15 +325,19 @@ downstreamServer <- function(id, pipeline_script, global) {
 
     # --- Launch pipeline ------------------------------------------------
     # Auto-update gene_loc when genome build changes
+    # Only replaces gene_loc if it still holds one of the two defaults, so a custom
+    # path (typed by the user or restored from the last run) is never overwritten.
     observeEvent(input$genome_build, {
-      if (input$genome_build == "hg19") {
-        updateTextInput(session, "gene_loc",
-          value = file.path(Sys.getenv("GWASPHERE_TOOLS_DIR", file.path(Sys.getenv("HOME"), "gwasphere_tools")), "MAGMA/NCBI37.3/NCBI37.3.gene.loc"))
-      } else {
-        updateTextInput(session, "gene_loc",
-          value = file.path(Sys.getenv("GWASPHERE_TOOLS_DIR", file.path(Sys.getenv("HOME"), "gwasphere_tools")), "MAGMA/NCBI38/NCBI38.gene.loc"))
+      tools_dir <- Sys.getenv("GWASPHERE_TOOLS_DIR", file.path(Sys.getenv("HOME"), "gwasphere_tools"))
+      defaults  <- c(
+        hg19 = file.path(tools_dir, "MAGMA/NCBI37.3/NCBI37.3.gene.loc"),
+        hg38 = file.path(tools_dir, "MAGMA/NCBI38/NCBI38.gene.loc")
+      )
+      current <- input$gene_loc
+      if (is.null(current) || !nzchar(current) || current %in% defaults) {
+        updateTextInput(session, "gene_loc", value = defaults[[input$genome_build]])
       }
-    })
+    }, ignoreInit = TRUE)
 
     observeEvent(input$launch_pipeline, {
       req(nzchar(input$input_dir), nzchar(input$out_dir), nzchar(input$ref_prefix))
@@ -245,6 +347,25 @@ downstreamServer <- function(id, pipeline_script, global) {
                          type = "error", duration = 8)
         return()
       }
+
+      # Email notification: becomes --mail-user / --mail-type for sbatch
+      mail_args <- character(0)
+      mail_user <- trimws(if (is.null(input$mail_user)) "" else input$mail_user)
+      if (nzchar(mail_user)) {
+        if (!grepl("^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$", mail_user)) {
+          showNotification(paste("Invalid email address:", mail_user), type = "error", duration = 10)
+          return()
+        }
+        if (length(input$mail_type) == 0) {
+          showNotification("Select at least one email event (BEGIN, END, FAIL), or leave the email empty.",
+                           type = "error", duration = 10)
+          return()
+        }
+        mail_args <- c("--mail-user", mail_user,
+                       "--mail-type", paste(input$mail_type, collapse = ","))
+      }
+
+      save_last_run("downstream", collect_inputs(input, last_run_types))
 
       log_path <- file.path(input$out_dir, "logs")
       dir.create(log_path, recursive = TRUE, showWarnings = FALSE)
@@ -258,6 +379,7 @@ downstreamServer <- function(id, pipeline_script, global) {
         "--nodes",     "1",
         "--output",    file.path(log_path, "pipeline.%j.out"),
         "--error",     file.path(log_path, "pipeline.%j.err"),
+        mail_args,
         "--export", paste0(
           "ALL",
           ",OUT_DIR=",              input$out_dir,
@@ -273,7 +395,8 @@ downstreamServer <- function(id, pipeline_script, global) {
           ",RUN_MAGMA=",            tolower(as.character(isTRUE(input$run_magma))),
           ",RUN_NOVELTY=",          tolower(as.character(isTRUE(input$run_novelty))),
 
-          ",GENE_LOC=",             if (isTRUE(input$run_magma)) input$gene_loc else "",
+          #",GENE_LOC=",             if (isTRUE(input$run_magma)) input$gene_loc else "",
+          ",GENE_LOC=", input$gene_loc,
           ",SNPEFF_GENOME=",       if (input$genome_build == "hg19") "GRCh37.75" else "GRCh38.99",
           ",GENESET=",              if (isTRUE(input$run_magma)) input$geneset  else "",
           ",GTEX=",                 if (isTRUE(input$run_magma)) input$gtex     else "",

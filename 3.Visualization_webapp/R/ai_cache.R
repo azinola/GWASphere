@@ -115,6 +115,11 @@ ai_top_rows <- function(dt, n = 30L, p_col = NULL) {
   head(dt, n)
 }
 
+add_bonf <- function(dt) { 
+  if (nrow(dt) && "P" %in% names(dt)) dt[, P_BONF := pmin(1, as.numeric(P) * .N)] 
+  dt 
+}
+
 ai_records <- function(dt, prefix, n = 30L, p_col = NULL) {
   dt <- ai_top_rows(data.table::copy(dt), n, p_col)
   if (!nrow(dt)) return(list())
@@ -176,15 +181,15 @@ ai_read_sections <- function(info, trait) {
       paste0(dataset_prefix, "_SNPEFF"), 40L
     ),
     magma_genes = ai_records(
-      safe_fread(file.path(p$magma_dir, "gene_analysis", paste0(trait, ".genes.symbol.tsv"))),
+      add_bonf(safe_fread(file.path(p$magma_dir, "gene_analysis", paste0(trait, ".genes.symbol.tsv")))),
       paste0(dataset_prefix, "_MAGMA_GENE"), 20L
     ),
     magma_genesets = ai_records(
-      safe_fread(file.path(p$magma_dir, "gene_set_analysis", paste0(trait, ".gsa.out"))),
+      add_bonf(safe_fread(file.path(p$magma_dir, "gene_set_analysis", paste0(trait, ".gsa.out")))),
       paste0(dataset_prefix, "_MAGMA_SET"), 20L
     ),
     magma_tissues = ai_records(
-      safe_fread(file.path(p$magma_dir, "tissue_analysis", paste0(trait, ".gsa.out"))),
+      add_bonf(safe_fread(file.path(p$magma_dir, "tissue_analysis", paste0(trait, ".gsa.out")))),
       paste0(dataset_prefix, "_MAGMA_TISSUE"), 20L
     )
   )

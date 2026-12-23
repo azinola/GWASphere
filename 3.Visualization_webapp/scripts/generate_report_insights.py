@@ -69,18 +69,53 @@ def ask_ollama(prompt: str) -> dict[str, Any]:
             "seed":           42,
         },
     }
+    # With temperature 0 and a fixed seed the model writes the same text at every
+    # attempt, so retrying with the same settings cannot fix a truncated answer.
+    # If the answer was cut at the token limit (done_reason == "length"), retry
+    # with twice the limit, as far as the context window (num_ctx) allows.
+    num_predict = NUM_PREDICT
     last_error: Exception | None = None
+    truncated_at: int | None = None
     for attempt in range(3):
+        request["options"]["num_predict"] = num_predict
         try:
             response = requests.post(OLLAMA_URL, json=request, timeout=(10, 1800))
             response.raise_for_status()
-            result = json.loads(response.json()["response"])
+            body = response.json()
+            prompt_tokens = int(body.get("prompt_eval_count") or 0)
+            output_tokens = int(body.get("eval_count") or 0)
+            print(f"[ollama] attempt {attempt + 1}: prompt {prompt_tokens} tokens, "
+                  f"answer {output_tokens} tokens (limit {num_predict}, context {NUM_CTX}), "
+                  f"done_reason={body.get('done_reason')}", flush=True)
+ 
+            if body.get("done_reason") == "length":
+                room = NUM_CTX - prompt_tokens - 64
+                if room <= num_predict:
+                    raise RuntimeError(
+                        f"answer truncated at {output_tokens} tokens and the context window is full "
+                        f"(prompt {prompt_tokens} + answer > OLLAMA_NUM_CTX={NUM_CTX}): "
+                        f"increase OLLAMA_NUM_CTX")
+                truncated_at = output_tokens
+                num_predict = min(num_predict * 2, room)
+                raise ValueError(f"answer truncated at {output_tokens} tokens: "
+                                 f"retrying with OLLAMA_NUM_PREDICT={num_predict}")
+ 
+            truncated_at = None
+            result = json.loads(body["response"])
             if not isinstance(result, dict):
                 raise ValueError("Model response is not a JSON object")
             return result
+        except RuntimeError:
+            raise
         except Exception as exc:
             last_error = exc
+            print(f"[ollama] attempt {attempt + 1} failed: {exc}", flush=True)
             time.sleep(2 ** attempt)
+    if truncated_at is not None:
+        raise RuntimeError(
+            f"Ollama answer still truncated at {truncated_at} tokens after 3 attempts: "
+            f"set a higher OLLAMA_NUM_PREDICT (e.g. {num_predict}) and, if needed, "
+            f"OLLAMA_NUM_CTX in run_report_ai.sh")
     raise RuntimeError(f"Ollama request failed: {last_error}")
 
 
@@ -164,7 +199,7 @@ def make_prompt(evidence: dict[str, Any]) -> str:
                 p_val = gs.get("P", None)
                 try:
                     p_float = float(p_val)
-                    significant = p_float < 0.05
+                    significant = float(gs.get("P_BONF") or 1) < 0.05
                 except (TypeError, ValueError):
                     p_float = None
                     significant = False
@@ -184,7 +219,7 @@ def make_prompt(evidence: dict[str, Any]) -> str:
                 p_val = tis.get("P", None)
                 try:
                     p_float = float(p_val)
-                    significant = p_float < 0.05
+                    significant = float(tis.get("P_BONF") or 1) < 0.05   
                 except (TypeError, ValueError):
                     p_float = None
                     significant = False
@@ -204,7 +239,7 @@ def make_prompt(evidence: dict[str, Any]) -> str:
                 p_val = g.get("P", None)
                 try:
                     p_float = float(p_val)
-                    significant = p_float < 0.05
+                    significant = float(g.get("P_BONF") or 1) < 0.05
                 except (TypeError, ValueError):
                     p_float = None
                     significant = False
@@ -242,8 +277,8 @@ CONTEXT:
 - Novelty classification: {"NOT PERFORMED — no trait string or EFO mapping was provided. Do not mention novel/known status. Cross-trait GWAS Catalog comparison was performed." if any(l["novel"] == "Not assessed" for l in loci_summary) else "performed"}
 - Loci with PubMed support for the nearest gene: {n_with_pubmed}
 - Loci whose nearest gene is also a top MAGMA gene (convergent evidence): {n_overlap}
-- Significant MAGMA gene-sets (P < 0.05): {n_sig_genesets}
-- Significant MAGMA tissues (P < 0.05): {n_sig_tissues}
+- Significant MAGMA gene-sets (Bonferroni-corrected P < 0.05): {n_sig_genesets}
+- Significant MAGMA tissues (Bonferroni-corrected P < 0.05): {n_sig_tissues}
 
 YOUR TASK — follow these rules strictly:
 
@@ -272,14 +307,14 @@ PATHWAY ENRICHMENT:
 - Comment on whether they are biologically plausible for the trait "{trait}"
 - If none are an obvious fit for the trait, explicitly state: "The top pathways do not show an obvious connection to {trait} — this may reflect limited statistical power"
 
-TISSUE ENRICHMENT:
+TISSUE EXPRESSION ANALYSIS:
 - Report the top tissues
 - Comment on biological plausibility for "{trait}"
 - If a tissue is unexpected (e.g. Testis for a metabolic trait), explicitly note: "unexpected for this trait — interpret with caution"
 
 KEY TAKEAWAY:
 - One sentence on the single most actionable or interesting finding
-- Prioritize: (a) a novel locus with PubMed support, or (b) a known locus replication, or (c) an enriched tissue that makes biological sense
+- Prioritize: (a) a novel locus with PubMed support, or (b) a known locus replication, or (c) an expressed tissue that makes biological sense
 - If nothing stands out clearly, write: "Results require replication in a larger sample to draw firm conclusions"
 
 LOCI DATA (magma_gene_overlap=true means the nearest gene is also a top MAGMA gene):

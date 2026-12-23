@@ -8,7 +8,9 @@ library(shinydashboard)
 library(shinyBS)
 
 source("config.R")
+source("modules/last_run.R")
 source("modules/regenie_module.R")
+source("modules/downstream_validation.R")
 source("modules/downstream_module.R")
 source("modules/viewer_module.R")
 
@@ -80,12 +82,14 @@ downstream_doc_panel <- bsCollapse(
         list(n="5", color="#3498db", bg="#eaf4fb", title="PubMed Evidence",
              text="PubMed searches retrieve literature evidence for the nearest gene of each lead SNP.
                For known SNPs the search includes the trait name; for novel SNPs it focuses on
-               functional terms (expression, pathway, human phenotype)."),
+               functional terms (expression, pathway, human phenotype).
+               This is the only step that uses the internet: gene names, the trait name and the
+               rsIDs of the lead SNPs are sent to NCBI PubMed (no individual-level data)."),
         list(n="6", color="#3498db", bg="#eaf4fb", title="SnpEff Annotation",
              text="Candidate SNPs annotated with SnpEff to summarise predicted functional consequences and annotation proportions across variant categories."),
         list(n="7", color="#3498db", bg="#eaf4fb", title="LocusZoom Regional Plots",
              text="Regional association plots generated for each independent significant SNP, showing LD coloring and gene track within a 500 kb window."),
-        list(n="8", color="#3498db", bg="#eaf4fb", title="MAGMA Gene, Gene-Set & Tissue Analysis",
+        list(n="8", color="#3498db", bg="#eaf4fb", title="MAGMA Gene, Gene-Set & Tissue Expression Analysis",
              text="Gene-based association analysis aggregating SNP-level evidence at the gene level. Gene-set analysis (MSigDB) and tissue expression analysis (GTEx v8) identify enriched biological pathways and relevant tissues. Runs in parallel with the main pipeline."),
         list(n="9", color="#3498db", bg="#eaf4fb", title="AI Reports (on-demand)",
              text="AI-powered insights is available on-demand from the Explore Results tab.
@@ -133,7 +137,7 @@ results_doc_panel <- bsCollapse(
 # =============================================================================
 # navbarPage
 # =============================================================================
-ui <- navbarPage(
+ui_main <- navbarPage(
   title = tags$img(src = "gwasphere_navbar.png",
              height = "34px",
              style = "margin-top:-4px; vertical-align:middle;"),
@@ -352,14 +356,43 @@ ui <- navbarPage(
 # =============================================================================
 # SERVER
 # =============================================================================
+# ── Access token ──────────────────────────────────────────────────────────────
+# run.sh sets GWASPHERE_TOKEN: the interface opens only when the address
+# contains ?token=<the same value>. Without GWASPHERE_TOKEN (app started
+# outside run.sh) there is no check.
+GWASPHERE_TOKEN <- Sys.getenv("GWASPHERE_TOKEN")
+ 
+token_ok <- function(query_string) {
+  if (!nzchar(GWASPHERE_TOKEN)) return(TRUE)
+  q <- shiny::parseQueryString(if (is.null(query_string)) "" else query_string)
+  identical(q$token, GWASPHERE_TOKEN)
+}
+ 
+access_denied_page <- fluidPage(
+  title = "GWASphere",
+  div(style = "max-width:560px; margin:80px auto; font-family:sans-serif;",
+      h3("GWASphere: access denied"),
+      p("Open the address with the access token printed in the log of the job",
+        "that started the interface (also saved in the file .gwasphere_token",
+        "in the folder from which run.sh was launched).")))
+ 
+ui <- function(req) {
+  if (token_ok(req$QUERY_STRING)) ui_main else access_denied_page
+}
+ 
 server <- function(input, output, session) {
-
+  # Same check on the live connection, so that it cannot be opened without the token
+  if (!token_ok(isolate(session$clientData$url_search))) {
+    session$close()
+    return(invisible(NULL))
+  }
+ 
   global <- reactiveValues(
     last_regenie_outdir    = NULL,
     last_downstream_outdir = NULL,
     running_jobs           = list()
   )
-
+ 
   if (!is.null(.regenie_env) && exists("server", envir = .regenie_env)) {
     tryCatch({
       old_wd <- setwd(REGENIE_APP_DIR)
@@ -367,7 +400,7 @@ server <- function(input, output, session) {
       .regenie_env$server(input, output, session)
     }, error = function(e) message("[regenie] Server error: ", e$message))
   }
-
+ 
   if (!is.null(.viewer_env) && exists("server", envir = .viewer_env)) {
     tryCatch({
       old_wd <- setwd(VIEWER_APP_DIR)
@@ -375,13 +408,13 @@ server <- function(input, output, session) {
       .viewer_env$server(input, output, session)
     }, error = function(e) message("[viewer] Server error: ", e$message))
   }
-
+ 
   downstreamServer("downstream",
                    pipeline_script = PIPELINE_SCRIPT,
                    global          = global)
-
+ 
   status_timer <- reactiveTimer(5000)
-
+ 
   output$global_status_bar <- renderUI({
     status_timer()
     jobs <- global$running_jobs
@@ -394,7 +427,7 @@ server <- function(input, output, session) {
       div(class = "status-bar", span("Active jobs: "), badges)
     }
   })
-
+ 
   # Manual log directory input
   observeEvent(input$log_dir_apply, {
     manual_dir <- trimws(input$log_dir_manual)
@@ -412,7 +445,7 @@ server <- function(input, output, session) {
       showNotification("Directory not found.", type = "error")
     }
   })
-
+ 
   observe({
     status_timer()
     dirs <- c(global$last_regenie_outdir, global$last_downstream_outdir)
@@ -428,7 +461,7 @@ server <- function(input, output, session) {
                         choices = setNames(log_files, basename(log_files)))
     }
   })
-
+ 
   output$log_content <- renderText({
     req(input$log_file_select)
     status_timer()

@@ -316,11 +316,20 @@ if trait_map_path.exists():
     elif suffix in (".tsv", ".txt"):
         trait_map_df = pd.read_csv(trait_map_path, dtype=str, sep="\t")
     else:
-        # Try tab-separated as fallback
-        try:
-            trait_map_df = pd.read_csv(trait_map_path, dtype=str, sep="\t")
-        except Exception:
-            trait_map_df = pd.read_csv(trait_map_path, dtype=str, sep=",")
+        raise ValueError(
+            f"Unsupported trait map extension '{suffix}' "
+            f"(accepted: .xlsx, .xls, .csv, .tsv, .txt): {trait_map_path}"
+        )
+
+    trait_map_df.columns = [str(c).strip() for c in trait_map_df.columns]
+
+    # Required columns: trait, EFO_ID. Any other column is allowed and ignored here.
+    missing_cols = [c for c in ("trait", "EFO_ID") if c not in trait_map_df.columns]
+    if missing_cols:
+        raise ValueError(
+            f"Trait map file {trait_map_path} must contain the columns 'trait' and 'EFO_ID'. "
+            f"Missing: {', '.join(missing_cols)}. Columns found: {', '.join(trait_map_df.columns)}"
+        )
 
     trait_map_df.columns = [c.strip() for c in trait_map_df.columns]
 

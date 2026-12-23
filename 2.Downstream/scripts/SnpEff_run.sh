@@ -16,6 +16,7 @@ for f in *_snpeff_input.vcf; do
 trait=$(basename "$f" _snpeff_input.vcf)
 # ---- Run SnpEff ----
   java -Xmx8g -jar "$SNPEFF_JAR" \
+    -noLog \
     -v \
     -stats "$OUT_DIR/SnpEff/${trait}.html" \
     "$GENOME" \

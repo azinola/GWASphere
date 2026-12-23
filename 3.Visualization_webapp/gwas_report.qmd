@@ -406,7 +406,7 @@ emit_iframe <- function(src, height = 560) {
     cat("<p class='text-muted'>Not available.</p>\n\n")
   } else {
     cat(sprintf(
-      "<iframe src='%s' style='width:100%%;height:%dpx;border:1px solid #ddd;border-radius:4px;'></iframe>\n\n",
+          "<iframe class='gw-lazy' data-src='%s' style='width:100%%;height:%dpx;border:1px solid #ddd;border-radius:4px;'></iframe>\n\n",
       htmlEscape(src, attribute = TRUE), height
     ))
   }
@@ -522,7 +522,7 @@ emit_ai_new_format <- function(assessment) {
   }
   if (!is.null(assessment$tissue_enrichment) && nzchar(assessment$tissue_enrichment %||% "")) {
     cat(s('<div style="padding:10px 16px; background:#fef9e7; border-left:4px solid #f39c12; border-radius:4px; margin-top:8px;">',
-          "<strong>Tissue enrichment: </strong>", safe_text(assessment$tissue_enrichment), "</div>\n"))
+          "<strong>Tissue expression analysis: </strong>", safe_text(assessment$tissue_enrichment), "</div>\n"))
   }
   invisible(NULL)
 }
@@ -1138,7 +1138,7 @@ for (info in snapshot$datasets) {
       tissue_plot <- make_magma_plot(
         extra$magma_tissues,
         c("VARIABLE", "TISSUE", "TISSUE_NAME", "NAME"),
-        paste("MAGMA tissue enrichment -", trait)
+        paste("MAGMA tissue expression analysis -", trait)
       )
       if (!is.null(tissue_plot)) print(tissue_plot)
       tissue_path <- save_table_asset(
@@ -1330,8 +1330,8 @@ cat("Gene-based association analysis was performed using **MAGMA** v1.10")
 cat(" (de Leeuw et al., *PLOS Comput Biol* 2015).")
 cat(" SNP-level p-values were aggregated within gene boundaries (window: 35 kb upstream,")
 cat(" 10 kb downstream) using a SNP-wise mean model.")
-cat(" Gene-set enrichment was tested against **MSigDB** gene sets.")
-cat(" Tissue expression enrichment used **GTEx v8** data.")
+cat(" Gene-set analysis was tested against **MSigDB** gene sets.")
+cat(" Tissue expression analysis used **GTEx v8** data.")
 cat(" Dataset-specific reference files are listed above.\n\n")
 
 cat("### AI-assisted interpretation\n\n")
@@ -1341,4 +1341,26 @@ cat(" The model synthesises evidence from pipeline steps to produce a structured
 cat(" summary prioritised by strength of evidence (GWAS Catalog support, PubMed hits,")
 cat(" MAGMA gene convergence). Outputs are clearly labelled as AI-generated and should")
 cat(" be interpreted as hypothesis-generating rather than conclusive.\n\n")
+```
+
+```{=html}
+<script>
+(function () {
+  function loadVisibleFrames() {
+    document.querySelectorAll("iframe.gw-lazy[data-src]").forEach(function (f) {
+      if (f.offsetParent !== null) {
+        f.src = f.getAttribute("data-src");
+        f.removeAttribute("data-src");
+      }
+    });
+  }
+  document.addEventListener("DOMContentLoaded", loadVisibleFrames);
+  window.addEventListener("load", loadVisibleFrames);
+  document.addEventListener("shown.bs.tab", loadVisibleFrames);
+  document.addEventListener("click", function (e) {
+    if (e.target.closest("[data-bs-toggle='tab'], [role='tab'], summary, .collapsed"))
+      setTimeout(loadVisibleFrames, 50);
+  });
+})();
+</script>
 ```

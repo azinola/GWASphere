@@ -68,8 +68,34 @@ ui <- fluidPage(
                 selected = "hg38"
               )
             )
-          )
-        ),
+          ),                      # <- chiude il fluidRow di association_build
+
+          # ── Email notification (sbatch --mail-user / --mail-type) ──────────
+          tags$hr(),
+          h4(icon("envelope"), " Email notification"),
+          fluidRow(
+            column(
+              6,
+              textInput(
+                "mail_user",
+                HTML("Email address <span title='SLURM will send an email to this address for the selected events. Leave empty for no email.'>ⓘ</span>"),
+                value = "",
+                placeholder = "name@institute.org"
+              )
+            ),
+            column(
+              6,
+              checkboxGroupButtons(
+                "mail_type",
+                HTML("Send an email when the job... <span title='BEGIN: the job starts. END: the job ends. FAIL: the job fails.'>ⓘ</span>"),
+                choices = c("BEGIN", "END", "FAIL"),
+                selected = c("BEGIN", "END", "FAIL"),
+                status = "primary",
+                checkIcon = list(yes = icon("check"))
+              )
+            )
+          )                       # <- chiude il fluidRow email
+        ),                        # <- chiude tabPanel("General"): deve esserci UNA sola volta
 
         tabPanel(
           "Genotypes",
@@ -166,7 +192,7 @@ tags$pre(
 
           conditionalPanel(
             condition = "input.pheno_input_type == 'path'",
-            textInput("phenotypes_filename", "Path to phenotypes file", value = "/path/to/phenotype.txt")
+            textInput("phenotypes_filename", "Path to phenotypes file", value = "", placeholder = "/path/to/phenotype.txt")
           ),
 
           radioButtons(
@@ -196,7 +222,7 @@ tags$pre(
 
           conditionalPanel(
             condition = "input.cova_input_type == 'path'",
-            textInput("covariates_filename", "Path to covariates file", value = "/path/to/covariates.txt")
+            textInput("covariates_filename", "Path to covariates file", value = "", placeholder = "/path/to/covariates.txt")
           ),
 
           conditionalPanel(
@@ -357,14 +383,53 @@ tags$pre(
 )
 
 server <- function(input, output, session) {
+  # ── Remember / restore last run ─────────────────────────────────────────
+  # Helpers live in master/modules/last_run.R; when this app is run standalone
+  # they are not loaded and the feature is simply disabled.
+  .has_last_run <- exists("save_last_run", mode = "function")
+ 
+  last_run_types <- c(
+    test_type = "radio", project = "text", outdir = "text", partition = "text",
+    association_build = "select",
+    genotypes_prediction = "text", genotypes_association = "text",
+    genotypes_association_format = "select", rsids_filename = "text",
+    qc_maf = "numeric", qc_mac = "numeric",
+    phenotypes_binary_trait = "radio", pheno_input_type = "radio",
+    phenotypes_filename = "text", phenotypes_delete_missings = "radio",
+    cova_input_type = "radio", covariates_filename = "text",
+    phenotypes_apply_rint = "radio",
+    regenie_test = "select", annotation_min_log10p = "numeric",
+    prune_enabled = "radio", prune_maf = "numeric", prune_window_kbsize = "numeric",
+    prune_step_size = "numeric", prune_r2_threshold = "numeric",
+    regenie_run_gene_based_tests = "radio", regenie_gene_anno = "text",
+    regenie_gene_setlist = "text", regenie_gene_masks = "text", regenie_gene_test = "text",
+    mail_user = "text", mail_type = "buttons"
+  )
+  # Column pickers are built dynamically once the file is read, so they are
+  # restored inside their renderUI (see .initial_selection below).
+  last_run_dynamic <- c("phenotypes_columns", "covariates_columns", "covariates_cat_columns")
+ 
+  .last_run <- if (.has_last_run) load_last_run("regenie") else NULL
+  if (.has_last_run) restore_inputs(session, .last_run, last_run_types)
+ 
+  # Keep the user's current selection when a picker is re-rendered; on the very
+  # first render use the selection saved from the last run (used only once).
+  .initial_selection <- function(id, choices) {
+    current <- isolate(input[[id]])
+    if (is.null(current)) {
+      current <- .last_run[[id]]
+      .last_run[[id]] <<- NULL
+    }
+    intersect(unlist(current), choices)
+  }
 
     # CHANGE DEFAULT INPUT BASED ON INPUT DATASET
-
-
+ 
+ 
     # read columns of the phenotypes file
   output$phenotypes_columns_ui <- renderUI({
     path <- NULL
-
+ 
     if (input$pheno_input_type == "upload") {
       req(input$phenotypes_file)
       path <- input$phenotypes_file$datapath
@@ -372,25 +437,26 @@ server <- function(input, output, session) {
       req(input$phenotypes_filename)
       path <- input$phenotypes_filename
     }
-
+ 
     if (!file.exists(path)) {
       return(helpText("⚠️ File not found."))
     }
-
+ 
     cols <- tryCatch({
       all_cols <- colnames(read.table(path, header = TRUE, nrows = 1, sep = "", check.names = FALSE))
       exclude <- c("fid", "iid", "aid", "aid_num")
       all_cols[!tolower(all_cols) %in% exclude]
     }, error = function(e) NULL)
-
+ 
     if (is.null(cols) || length(cols) == 0) {
       return(helpText("⚠️ No columns found."))
     }
-
+ 
     pickerInput(
       inputId = "phenotypes_columns",
       label = "List of phenotypes",
       choices = cols,
+      selected = .initial_selection("phenotypes_columns", cols),
       multiple = TRUE,
       options = list(
         `actions-box` = TRUE,
@@ -398,16 +464,16 @@ server <- function(input, output, session) {
       )
     )
   })
-
+ 
   # read columns of the covariates file (skipped entirely when no covariate file is used)
   output$covariates_columns_ui <- renderUI({
-
+ 
     if (is.null(input$cova_input_type) || input$cova_input_type == "none") {
       return(NULL)
     }
-
+ 
     path <- NULL
-
+ 
     if (input$cova_input_type == "upload") {
       req(input$covariates_file)
       path <- input$covariates_file$datapath
@@ -415,37 +481,38 @@ server <- function(input, output, session) {
       req(input$covariates_filename)
       path <- input$covariates_filename
     }
-
+ 
     if (!file.exists(path)) {
       return(helpText("⚠️ File not found."))
     }
-
+ 
     cols <- tryCatch({
       all_cols <- colnames(read.table(path, header = TRUE, nrows = 1, sep = "", check.names = FALSE))
       exclude <- c("fid", "iid", "aid", "aid_num")
       all_cols[!tolower(all_cols) %in% exclude]
     }, error = function(e) NULL)
-
+ 
     if (is.null(cols) || length(cols) == 0) {
       return(helpText("⚠️ No columns found."))
     }
-
+ 
     selectInput(
       "covariates_columns",
       "List of covariates",
       choices = cols,
+      selected = .initial_selection("covariates_columns", cols),
       multiple = TRUE
     )
   })
-
+ 
     output$covariates_cat_columns_ui <- renderUI({
-
+ 
       if (is.null(input$cova_input_type) || input$cova_input_type == "none") {
         return(NULL)
       }
-
+ 
       path <- NULL
-
+ 
       if (input$cova_input_type == "upload") {
         req(input$covariates_file)
         path <- input$covariates_file$datapath
@@ -453,33 +520,34 @@ server <- function(input, output, session) {
         req(input$covariates_filename)
         path <- input$covariates_filename
       }
-
+ 
       # if (!file.exists(path)) {
       #   return(helpText("⚠️ File not found."))
       # }
-
+ 
       all_cols <- tryCatch({
         colnames(read.table(path, header = TRUE, nrows = 1, sep = "", check.names = FALSE))
       }, error = function(e) NULL)
-
+ 
       # if (is.null(all_cols)) {
       #   return(helpText("⚠️ No columns found."))
       # }
-
+ 
       exclude <- c("fid", "iid", "aid", "aid_num")
       all_cols <- all_cols[!tolower(all_cols) %in% exclude]
-
+ 
       # differenza: categoriche = tutto meno le covariate selezionate
       cat_cols <- setdiff(all_cols, input$covariates_columns)
-
+ 
       selectInput(
         "covariates_cat_columns",
         "Categorical covariates",
         choices = cat_cols,
+        selected = .initial_selection("covariates_cat_columns", cat_cols),
         multiple = TRUE
       )
     })
-
+ 
   #status_text <- reactiveVal("No job submitted yet.")
   status_text <- reactiveVal("")
 
@@ -495,7 +563,8 @@ server <- function(input, output, session) {
     )
   }
   run_validation <- function(pheno_path, cova_path, geno_prefix,
-                             selected_pheno_cols = NULL, selected_cova_cols = NULL) {
+                           selected_pheno_cols = NULL, selected_cova_cols = NULL,
+                           rsids_path = NULL) {
     results <- list()
 
     # Read .fam file — handle {bim,bed,fam} glob pattern
@@ -639,8 +708,24 @@ server <- function(input, output, session) {
         })
       }
     }
-
+    #Check file rsID if present
+    rsids_path <- trimws(if (is.null(rsids_path)) "" else rsids_path)
+    if (!nzchar(rsids_path)) {
+      results$rsid_note <- paste0("ℹ️ No rsID file set: nf-gwas will download a large rsID file ",
+                                  "for annotation at every run.")
+    } else if (!file.exists(rsids_path)) {
+      results$rsid_warning <- paste0("❌ rsID file not found: ", rsids_path)
+    } else if (!file.exists(paste0(rsids_path, ".tbi"))) {
+      results$rsid_warning <- paste0("❌ Index of the rsID file not found: ", rsids_path, ".tbi ",
+                                     "(create it with: tabix -s1 -b2 -e2 ", basename(rsids_path), ")")
+    } else {
+      results$rsid_ok <- rsids_path
+    }
     results
+  }
+
+  for (.id in c("phenotypes_columns_ui", "covariates_columns_ui", "covariates_cat_columns_ui")) {
+    outputOptions(output, .id, suspendWhenHidden = FALSE)
   }
 
   # ── Format example modal ───────────────────────────────────────────────────
@@ -736,7 +821,8 @@ server <- function(input, output, session) {
     geno_prefix <- input$genotypes_prediction
     selected_pheno <- input$phenotypes_columns
     selected_cova  <- unique(c(input$covariates_columns, input$covariates_cat_columns))
-    res <- run_validation(pheno_path, cova_path, geno_prefix, selected_pheno, selected_cova)
+        res <- run_validation(pheno_path, cova_path, geno_prefix, selected_pheno, selected_cova,
+                          rsids_path = input$rsids_filename)
     validation_results(res)
   })
 
@@ -755,6 +841,14 @@ server <- function(input, output, session) {
         icon("dna"), strong(" Genotypes: "),
         paste0(format(res$n_geno, big.mark=","), " individuals in .fam")
       )))
+    }
+
+        if (!is.null(res$rsid_warning)) {
+      rows <- c(rows, list(div(style="color:#721c24;", res$rsid_warning)))
+    } else if (!is.null(res$rsid_note)) {
+      rows <- c(rows, list(div(style="color:#856404;", res$rsid_note)))
+    } else if (!is.null(res$rsid_ok)) {
+      rows <- c(rows, list(div(icon("tags"), strong(" rsID file: "), res$rsid_ok, " (+ .tbi)")))
     }
 
     if (!is.null(res$pheno_col_warning)) {
@@ -888,6 +982,7 @@ server <- function(input, output, session) {
     all_ok <- !is.null(res) &&
       is.null(res$fam_warning) &&
       is.null(res$pheno_warning) &&
+      is.null(res$rsid_warning) &&
       isTRUE(res$n_pheno_matched > 0) &&
       (is.null(res$n_cova_matched_pheno) || isTRUE(res$n_cova_matched_pheno > 0)) &&
       (is.null(res$n_cova_matched_geno)  || isTRUE(res$n_cova_matched_geno > 0))
@@ -913,7 +1008,31 @@ server <- function(input, output, session) {
   observeEvent(input$run_job, {
 
     req(input$outdir)
+    if (length(input$phenotypes_columns) == 0) {
+      showNotification(
+        "No phenotype selected. Open the 'Phenotypes & Covariates' tab and choose at least one phenotype.",
+        type = "error", duration = 10
+      )
+      return()
+    }
 
+        # Email notification: becomes --mail-user / --mail-type for sbatch
+    mail_args <- character(0)
+    mail_user <- trimws(if (is.null(input$mail_user)) "" else input$mail_user)
+    if (nzchar(mail_user)) {
+      if (!grepl("^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$", mail_user)) {
+        showNotification(paste("Invalid email address:", mail_user), type = "error", duration = 10)
+        return()
+      }
+      if (length(input$mail_type) == 0) {
+        showNotification("Select at least one email event (BEGIN, END, FAIL), or leave the email empty.",
+                         type = "error", duration = 10)
+        return()
+      }
+      mail_args <- c("--mail-user", mail_user,
+                     "--mail-type", paste(input$mail_type, collapse = ","))
+    }
+    
     # ── Check Java and Nextflow before submitting ──────────────────────────
     java_bin <- if (nzchar(Sys.getenv("NXF_JAVA_HOME")))
       file.path(Sys.getenv("NXF_JAVA_HOME"), "bin", "java") else "java"
@@ -1083,6 +1202,20 @@ server <- function(input, output, session) {
 
     all_config_lines <- c(config_lines, "", process_block)
     writeLines(all_config_lines, config_file)
+ 
+    # Remember these parameters for the next session. Uploaded files cannot be
+    # re-uploaded automatically, so store the path of the copy made in outdir.
+    if (.has_last_run) {
+      to_save <- c(collect_inputs(input, last_run_types),
+                   collect_inputs(input, setNames(rep("", length(last_run_dynamic)), last_run_dynamic)))
+      to_save$pheno_input_type    <- "path"
+      to_save$phenotypes_filename <- pheno_final_path
+      if (!is.null(cova_final_path)) {
+        to_save$cova_input_type     <- "path"
+        to_save$covariates_filename <- cova_final_path
+      }
+      save_last_run("regenie", to_save)
+    }
 
     job_name <- gsub("[^A-Za-z0-9_-]", "_", input$project)
 
@@ -1094,6 +1227,7 @@ server <- function(input, output, session) {
           "--partition", input$partition,
           "--output", file.path(output_dir, paste0(job_name, "-%j.out")),
           "--error", file.path(output_dir, paste0(job_name, "-%j.err")),
+          mail_args,
           file.path(REGENIE_APP_DIR, "regenie_pipeline/bin/run_pipeline.sh"),
           config_file
         ),

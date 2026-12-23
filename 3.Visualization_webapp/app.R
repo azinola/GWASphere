@@ -243,11 +243,62 @@ normalise_table_for_display <- function(dt) {
   as.data.frame(x, stringsAsFactors = FALSE, check.names = FALSE)
 }
 
+# Coordinates as numbers, so that tables sort 1, 2, ..., 10 and not 1, 10, 2.
+# CHR: "chr" prefix removed, X/Y/MT -> 23/24/25. Other columns are converted
+# only if every non-empty value is a number (otherwise left as text).
+numeric_coordinates <- function(dt,
+                                cols = c("POS", "BP", "GENPOS", "START", "END",
+                                         "GENE_DISTANCE", "DISTANCE_TO_KNOWN",
+                                         "KNOWN_POS", "POS_KNOWN")) {
+  if (is.null(dt) || !nrow(dt)) return(dt)
+  dt <- as.data.table(copy(dt))
+  chr_cols <- intersect(c("CHR", "CHROM", "KNOWN_CHR", "CHR_KNOWN"), names(dt))
+  for (col in chr_cols) {
+    ch <- toupper(sub("^chr", "", trimws(as.character(dt[[col]])), ignore.case = TRUE))
+    ch[ch == "X"] <- "23"; ch[ch == "Y"] <- "24"; ch[ch %in% c("M", "MT")] <- "25"
+    num <- suppressWarnings(as.integer(ch))
+    if (all(is.na(num) == (is.na(ch) | !nzchar(ch)))) set(dt, j = col, value = num)
+  }
+  for (col in intersect(cols, names(dt))) {
+    v <- dt[[col]]
+    if (is.numeric(v)) next
+    txt <- trimws(as.character(v))
+    num <- suppressWarnings(as.numeric(txt))
+    if (all(is.na(num) == (is.na(txt) | !nzchar(txt) | txt == "NA"))) set(dt, j = col, value = num)
+  }
+  dt
+}
+
+# Name of a static folder served by Shiny (plots shown in iframes). When the
+# interface is protected by a token, the token is part of the name, so the
+# files cannot be opened without it.
+res_prefix <- function(name) {
+  tok <- Sys.getenv("GWASPHERE_TOKEN")
+  if (nzchar(tok)) paste0(name, "_", tok) else name
+}
+
 # Wraps datatable() so empty datasets render a friendly message and values are
 # normalised before DT/htmltools serialisation.
 safe_datatable <- function(dt, ..., empty_msg = "No data available yet.") {
   shiny::validate(shiny::need(!is.null(dt) && nrow(dt) > 0, as.character(empty_msg)))
-  DT::datatable(normalise_table_for_display(dt), ...)
+  args <- list(...)
+
+  # normalise_table_for_display() turns every column into text (needed by some
+  # DT versions with column filters), so numbers would sort as text:
+  # 78365166, 7667794, 72274390. Tell DataTables which columns are numbers so
+  # that it sorts them numerically. Only effective for tables sorted in the
+  # browser, i.e. renderDT(..., server = FALSE).
+  num_cols <- which(vapply(dt, is.numeric, logical(1)))
+  if (length(num_cols)) {
+    show_rownames <- if (is.null(args$rownames)) TRUE else !isFALSE(args$rownames)
+    targets <- unname(if (show_rownames) num_cols else num_cols - 1L)
+    opts <- args$options %||% list()
+    opts$columnDefs <- c(opts$columnDefs %||% list(),
+                         list(list(type = "num", targets = as.list(targets))))
+    args$options <- opts
+  }
+
+  do.call(DT::datatable, c(list(normalise_table_for_display(dt)), args))
 }
 
   build_paths <- function(BASE_DIR) {
@@ -484,7 +535,7 @@ dashboardSidebar(
               h3("7. LocusZoom regional plots"),
               p("Regional association plots generated for each independent significant SNP, showing LD coloring and gene track within a 500 kb window."),
 
-              h3("8. MAGMA gene, gene-set and tissue analysis"),
+              h3("8. MAGMA gene, gene-set and tissue expression analysis"),
               p("Gene-based association analysis aggregating SNP-level evidence at the gene level. Gene-set analysis (MSigDB) and tissue expression analysis (GTEx v8) identify enriched biological pathways and relevant tissues. MAGMA runs in parallel with the main pipeline."),
 
               h3("9. AI reports (on-demand)"),
@@ -685,7 +736,7 @@ dashboardSidebar(
           box(width = 12, background = "light-blue",
             p(style = "margin:0; font-size:13px;",
               icon("circle-info"),
-              " Gene-based, gene-set and tissue enrichment analyses using MAGMA.
+              " Gene-based, gene-set and tissue expression analyses using MAGMA.
                 Gene analysis aggregates SNP-level p-values within gene boundaries.
                 Gene-set analysis tests enrichment in biological pathways (MSigDB).
                 Tissue analysis identifies relevant tissues using GTEx expression data.")
@@ -705,14 +756,14 @@ dashboardSidebar(
               DTOutput("magma_gene_table"))
         ),
         tags$div(class = "magma-row",
-          box(width = 6, title = "MAGMA tissue enrichment", status = "info", solidHeader = TRUE,
+          box(width = 6, title = "MAGMA tissue expression", status = "info", solidHeader = TRUE,
               sliderInput("top_tissues_n", "Number of tissues", min = 5, max = 50, value = 20, step = 5),
               plotlyOutput("magma_tissue_plot", height = "500px")),
           box(width = 6, title = "Tissue expression table", status = "info", solidHeader = TRUE,
               DTOutput("magma_tissue_table"))
         ),
         tags$div(class = "magma-row",
-          box(width = 6, title = "MAGMA gene-set enrichment", status = "success", solidHeader = TRUE,
+          box(width = 6, title = "MAGMA gene-set analysis", status = "success", solidHeader = TRUE,
               sliderInput("top_genesets_n", "Number of gene sets", min = 5, max = 50, value = 20, step = 5),
               plotlyOutput("magma_geneset_plot", height = "500px")),
           box(width = 6, title = "Gene-set analysis table", status = "success", solidHeader = TRUE,
@@ -798,7 +849,7 @@ dashboardSidebar(
                 "SnpEff annotation" = "snpeff",
                 "MAGMA gene analysis" = "magma_genes",
                 "MAGMA gene-set analysis" = "magma_genesets",
-                "MAGMA tissue analysis" = "magma_tissues",
+                "MAGMA tissue expression analysis" = "magma_tissues",
                 "Cross-trait candidate SNP overlap" = "trait_overlap",
                 "Cross-dataset candidate SNP overlap" = "overlap",
                 "AI-supported insights" = "ai"
@@ -1026,11 +1077,11 @@ server <- function(input, output, session) {
     observeEvent(active_base_dir(), {
       p <- paths()
 
-      if (dir.exists(p$mh_dir))        addResourcePath("mh_plots", p$mh_dir)
-      if (dir.exists(p$gene_mh_dir))  addResourcePath("gene_mh_plots", p$gene_mh_dir)
-      if (dir.exists(p$locuszoom_dir)) addResourcePath("lz_plots", p$locuszoom_dir)
-      if (dir.exists(p$qq_dir))        addResourcePath("qq_plots", p$qq_dir)
-
+      if (dir.exists(p$mh_dir))        addResourcePath(res_prefix("mh_plots"), p$mh_dir)
+      if (dir.exists(p$gene_mh_dir))  addResourcePath(res_prefix("gene_mh_plots"), p$gene_mh_dir)
+      if (dir.exists(p$locuszoom_dir)) addResourcePath(res_prefix("lz_plots"), p$locuszoom_dir)
+      if (dir.exists(p$qq_dir))        addResourcePath(res_prefix("qq_plots"), p$qq_dir)
+      
       # Set AI cache root to ai_reports/ inside the active downstream folder
       ai_cache <- file.path(active_base_dir(), "ai_reports")
       dir.create(ai_cache, recursive = TRUE, showWarnings = FALSE)
@@ -1088,7 +1139,7 @@ server <- function(input, output, session) {
       tags$iframe(
         # cache-busting query string: without it the browser reuses the
         # cached copy from a previous dataset, even after switching tabs
-        src = paste0("mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+        src = paste0(res_prefix("mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
         width = "100%",
         height = "500px",
         style = "border:none;"
@@ -1106,7 +1157,7 @@ server <- function(input, output, session) {
       }
 
       tags$iframe(
-        src = paste0("mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+        src = paste0(res_prefix("mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
         width = "100%",
         height = "500px",
         style = "border:none;"
@@ -1565,7 +1616,7 @@ server <- function(input, output, session) {
   }
 
   tags$iframe(
-    src = paste0("mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+    src = paste0(res_prefix("mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
     width = "100%",
     height = "500px",
     style = "border:none;"
@@ -1584,7 +1635,7 @@ server <- function(input, output, session) {
     }
 
     tags$iframe(
-      src = paste0("mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+      src = paste0(res_prefix("mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
       width = "100%",
       height = "500px",
       style = "border:none;"
@@ -1606,7 +1657,7 @@ server <- function(input, output, session) {
     }
 
     tags$img(
-      src = paste0("qq_plots/", fname, "?v=", as.integer(Sys.time())),
+      src = paste0(res_prefix("qq_plots"), "/", fname, "?v=", as.integer(Sys.time())),
       style = "max-width:420px; width:100%; border:1px solid #ddd; padding:4px;"
     )
   })
@@ -1741,7 +1792,7 @@ server <- function(input, output, session) {
         tags$p(strong(paste("Lead SNP:", lead))),
         tags$p(html_file),
         tags$iframe(
-          src = paste0("lz_plots/", html_file, "?v=", as.integer(Sys.time())),
+          src = paste0(res_prefix("lz_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
           width = "100%",
           height = "500px",
           style = "border:none;"
@@ -1855,6 +1906,8 @@ server <- function(input, output, session) {
       for (col in c("LOG10P", "BETA", "SE", "EAF", "GENE_DISTANCE", "DISTANCE_TO_KNOWN")) {
         if (col %in% names(dt)) dt[[col]] <- round(suppressWarnings(as.numeric(dt[[col]])), 4)
       }
+      # CHR / POS as numbers so that sorting is numeric
+      dt <- numeric_coordinates(dt)
     }
     safe_datatable(
       dt, filter = "top",
@@ -1862,15 +1915,15 @@ server <- function(input, output, session) {
       rownames = FALSE,
       empty_msg = "No novelty file found for this trait yet."
     )
-  })
+  }, server = FALSE)
 
   output$other_trait_table <- renderDT({
     safe_datatable(
-      other_traits_dt(), filter = "top",
+      numeric_coordinates(other_traits_dt()), filter = "top",
       options = list(scrollX = TRUE, pageLength = 20), rownames = FALSE,
       empty_msg = "No 'other traits in window' file found for this trait yet."
     )
-  })
+  }, server = FALSE)
 
   output$pubmed_table <- renderDT({
     dt <- pubmed_dt()
@@ -1972,7 +2025,7 @@ server <- function(input, output, session) {
         "No gene-based Manhattan plot found for this trait. Run the downstream pipeline with MAGMA enabled."))
     }
     tags$iframe(
-      src = paste0("gene_mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+      src = paste0(res_prefix("gene_mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
       width = "100%", height = "500px", style = "border:none;"
     )
   })
@@ -2001,11 +2054,11 @@ server <- function(input, output, session) {
   })
   output$magma_geneset_plot <- renderPlotly({
     dt <- magma_geneset_dt()
-    shiny::validate(shiny::need(nrow(dt) > 0, "No MAGMA gene-set results found for this trait."))
+    shiny::validate(shiny::need(nrow(dt) > 0, "No MAGMA gene-set analysis results found for this trait."))
 
     set_col <- find_label_col(dt, c("VARIABLE", "FULL_NAME", "GENESET", "SET", "NAME"))
     p_col <- find_p_col(dt)
-    shiny::validate(shiny::need(!is.na(p_col), paste("Could not find a P-value column in MAGMA gene-set results. Columns found:", paste(names(dt), collapse = ", "))))
+    shiny::validate(shiny::need(!is.na(p_col), paste("Could not find a P-value column in MAGMA gene-set analysis results. Columns found:", paste(names(dt), collapse = ", "))))
 
     dt[, p_numeric := as.numeric(get(p_col))]
     dt <- dt[!is.na(p_numeric) & p_numeric > 0]
@@ -2054,11 +2107,11 @@ server <- function(input, output, session) {
   })
   output$magma_tissue_plot <- renderPlotly({
     dt <- magma_tissue_dt()
-    shiny::validate(shiny::need(nrow(dt) > 0, "No MAGMA tissue results found for this trait."))
+    shiny::validate(shiny::need(nrow(dt) > 0, "No MAGMA tissue expression analysis results found for this trait."))
 
     tissue_col <- find_label_col(dt, c("VARIABLE", "TISSUE", "TISSUE_NAME", "NAME"))
     p_col <- find_p_col(dt)
-    shiny::validate(shiny::need(!is.na(p_col), paste("Could not find a P-value column in MAGMA tissue results. Columns found:", paste(names(dt), collapse = ", "))))
+    shiny::validate(shiny::need(!is.na(p_col), paste("Could not find a P-value column in MAGMA tissue expression analysis results. Columns found:", paste(names(dt), collapse = ", "))))
 
     dt[, p_numeric := as.numeric(get(p_col))]
     dt <- dt[!is.na(p_numeric) & p_numeric > 0]
@@ -2096,7 +2149,7 @@ server <- function(input, output, session) {
     }
     drop_tmp <- intersect(c("p_numeric", "score", "gene_display", "set_display", "tissue_display"), names(dt))
     if (length(drop_tmp)) dt[, (drop_tmp) := NULL]
-    shiny::validate(shiny::need(nrow(dt) > 0, "No MAGMA tissue analysis file found for this trait yet."))
+    shiny::validate(shiny::need(nrow(dt) > 0, "No MAGMA tissue expression analysis file found for this trait yet."))
     # Convert to data.frame keeping numeric types
     df <- as.data.frame(dt, stringsAsFactors = FALSE)
     DT::datatable(df, filter = "top", rownames = FALSE,
@@ -2362,7 +2415,7 @@ server <- function(input, output, session) {
           nzchar(assessment$tissue_enrichment %||% "")) {
         div(style="margin-top:8px; padding:10px 16px; background:#fef9e7;
                    border-left:4px solid #f39c12; border-radius:4px;",
-          tags$b("Tissue enrichment: "),
+          tags$b("Tissue expression analysis: "),
           tags$span(assessment$tissue_enrichment)
         )
       },
@@ -2381,9 +2434,19 @@ server <- function(input, output, session) {
       }
     )
   })
+  # File name from the report title: letters, digits, "-", "_" and "." only
+  # (spaces and other characters become "_"); date-based name if no title
+  report_file_base <- function(title) {
+    title <- trimws(if (is.null(title)) "" else title)
+    base <- gsub("[^A-Za-z0-9._-]+", "_", title)
+    base <- gsub("^[._]+|[._]+$", "", base)
+    base <- substr(base, 1, 100)
+    if (!nzchar(base)) base <- paste0("GWAS_report_", Sys.Date())
+    base
+  }
 
   output$download_quarto_report <- downloadHandler(
-    filename = function() paste0("GWAS_report_", Sys.Date(), ".zip"),
+    filename = function() paste0(report_file_base(input$report_title), ".zip"),
     content = function(file) {
       withProgress(message = "Creating the HTML report", value = 0, {
       ids <- intersect(ids_order(), input$report_datasets %||% character())
@@ -2438,7 +2501,7 @@ server <- function(input, output, session) {
       render_dir <- tempfile(pattern = "gwas_report_")
       dir.create(render_dir)
       snapshot_file <- file.path(render_dir, "report_snapshot.rds")
-      rendered_file <- file.path(render_dir, "GWAS_report.html")
+      rendered_file <- file.path(render_dir, paste0(report_file_base(input$report_title), ".html"))
       template_copy <- file.path(render_dir, "gwas_report.qmd")
       saveRDS(snapshot, snapshot_file)
 
