@@ -1077,11 +1077,11 @@ server <- function(input, output, session) {
     observeEvent(active_base_dir(), {
       p <- paths()
 
-      if (dir.exists(p$mh_dir))        addResourcePath("mh_plots", p$mh_dir)
-      if (dir.exists(p$gene_mh_dir))  addResourcePath("gene_mh_plots", p$gene_mh_dir)
-      if (dir.exists(p$locuszoom_dir)) addResourcePath("lz_plots", p$locuszoom_dir)
-      if (dir.exists(p$qq_dir))        addResourcePath("qq_plots", p$qq_dir)
-
+      if (dir.exists(p$mh_dir))        addResourcePath(res_prefix("mh_plots"), p$mh_dir)
+      if (dir.exists(p$gene_mh_dir))  addResourcePath(res_prefix("gene_mh_plots"), p$gene_mh_dir)
+      if (dir.exists(p$locuszoom_dir)) addResourcePath(res_prefix("lz_plots"), p$locuszoom_dir)
+      if (dir.exists(p$qq_dir))        addResourcePath(res_prefix("qq_plots"), p$qq_dir)
+      
       # Set AI cache root to ai_reports/ inside the active downstream folder
       ai_cache <- file.path(active_base_dir(), "ai_reports")
       dir.create(ai_cache, recursive = TRUE, showWarnings = FALSE)
@@ -1139,7 +1139,7 @@ server <- function(input, output, session) {
       tags$iframe(
         # cache-busting query string: without it the browser reuses the
         # cached copy from a previous dataset, even after switching tabs
-        src = paste0("mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+        src = paste0(res_prefix("mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
         width = "100%",
         height = "500px",
         style = "border:none;"
@@ -1157,7 +1157,7 @@ server <- function(input, output, session) {
       }
 
       tags$iframe(
-        src = paste0("mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+        src = paste0(res_prefix("mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
         width = "100%",
         height = "500px",
         style = "border:none;"
@@ -1616,7 +1616,7 @@ server <- function(input, output, session) {
   }
 
   tags$iframe(
-    src = paste0("mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+    src = paste0(res_prefix("mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
     width = "100%",
     height = "500px",
     style = "border:none;"
@@ -1635,7 +1635,7 @@ server <- function(input, output, session) {
     }
 
     tags$iframe(
-      src = paste0("mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+      src = paste0(res_prefix("mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
       width = "100%",
       height = "500px",
       style = "border:none;"
@@ -1657,7 +1657,7 @@ server <- function(input, output, session) {
     }
 
     tags$img(
-      src = paste0("qq_plots/", fname, "?v=", as.integer(Sys.time())),
+      src = paste0(res_prefix("qq_plots"), "/", fname, "?v=", as.integer(Sys.time())),
       style = "max-width:420px; width:100%; border:1px solid #ddd; padding:4px;"
     )
   })
@@ -1792,7 +1792,7 @@ server <- function(input, output, session) {
         tags$p(strong(paste("Lead SNP:", lead))),
         tags$p(html_file),
         tags$iframe(
-          src = paste0("lz_plots/", html_file, "?v=", as.integer(Sys.time())),
+          src = paste0(res_prefix("lz_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
           width = "100%",
           height = "500px",
           style = "border:none;"
@@ -2025,7 +2025,7 @@ server <- function(input, output, session) {
         "No gene-based Manhattan plot found for this trait. Run the downstream pipeline with MAGMA enabled."))
     }
     tags$iframe(
-      src = paste0("gene_mh_plots/", html_file, "?v=", as.integer(Sys.time())),
+      src = paste0(res_prefix("gene_mh_plots"), "/", html_file, "?v=", as.integer(Sys.time())),
       width = "100%", height = "500px", style = "border:none;"
     )
   })
