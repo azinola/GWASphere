@@ -402,7 +402,8 @@ server <- function(input, output, session) {
     prune_enabled = "radio", prune_maf = "numeric", prune_window_kbsize = "numeric",
     prune_step_size = "numeric", prune_r2_threshold = "numeric",
     regenie_run_gene_based_tests = "radio", regenie_gene_anno = "text",
-    regenie_gene_setlist = "text", regenie_gene_masks = "text", regenie_gene_test = "text"
+    regenie_gene_setlist = "text", regenie_gene_masks = "text", regenie_gene_test = "text",
+    mail_user = "text", mail_type = "buttons"
   )
   # Column pickers are built dynamically once the file is read, so they are
   # restored inside their renderUI (see .initial_selection below).
@@ -1015,6 +1016,23 @@ server <- function(input, output, session) {
       return()
     }
 
+        # Email notification: becomes --mail-user / --mail-type for sbatch
+    mail_args <- character(0)
+    mail_user <- trimws(if (is.null(input$mail_user)) "" else input$mail_user)
+    if (nzchar(mail_user)) {
+      if (!grepl("^[^@[:space:]]+@[^@[:space:]]+\\.[^@[:space:]]+$", mail_user)) {
+        showNotification(paste("Invalid email address:", mail_user), type = "error", duration = 10)
+        return()
+      }
+      if (length(input$mail_type) == 0) {
+        showNotification("Select at least one email event (BEGIN, END, FAIL), or leave the email empty.",
+                         type = "error", duration = 10)
+        return()
+      }
+      mail_args <- c("--mail-user", mail_user,
+                     "--mail-type", paste(input$mail_type, collapse = ","))
+    }
+    
     # ── Check Java and Nextflow before submitting ──────────────────────────
     java_bin <- if (nzchar(Sys.getenv("NXF_JAVA_HOME")))
       file.path(Sys.getenv("NXF_JAVA_HOME"), "bin", "java") else "java"
@@ -1209,6 +1227,7 @@ server <- function(input, output, session) {
           "--partition", input$partition,
           "--output", file.path(output_dir, paste0(job_name, "-%j.out")),
           "--error", file.path(output_dir, paste0(job_name, "-%j.err")),
+          mail_args,
           file.path(REGENIE_APP_DIR, "regenie_pipeline/bin/run_pipeline.sh"),
           config_file
         ),
